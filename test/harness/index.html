@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Клодик — стенд Band 10</title>
+<style>
+  /* Разметка стенда взята из padel-band (MIT), см. runtime.js */
+  html, body { margin: 0; padding: 0; background: #000; }
+  #screen {
+    position: relative; width: 212px; height: 520px; overflow: hidden;
+    background: #000; font-family: sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  #screen img { -webkit-user-drag: none; image-rendering: pixelated; }
+  #screen div, #screen span, #screen img {
+    box-sizing: border-box; display: flex; flex-direction: row;
+    flex-shrink: 0; position: relative;
+    transform-origin: 0 0;
+  }
+  #screen span { display: block; white-space: pre-wrap; font-size: 30px; color: #fff; }
+  #bezel {
+    position: absolute; left: 0; top: 0; width: 212px; height: 520px;
+    pointer-events: none; border-radius: 106px;
+    box-shadow: 0 0 0 200px #3a3a3a;
+  }
+  #safe {
+    position: absolute; left: 3px; top: 3px; width: 206px; height: 514px;
+    pointer-events: none; border-radius: 103px; box-sizing: border-box;
+    border: 1px dashed rgba(90, 200, 255, 0.55);
+  }
+  body.clean #safe { display: none; }
+  body.sim { display: flex; gap: 32px; align-items: center; justify-content: center; min-height: 100vh; background: #1e1e1e; font: 14px/1.5 sans-serif; color: #ccc; }
+  body.sim #wrap { position: relative; width: 212px; height: 520px; transform: scale(1.3); transform-origin: center; margin: 90px 40px; }
+  body.sim #notes { display: block; max-width: 320px; position: relative; z-index: 1; }
+  body.sim #bezel { box-shadow: 0 0 0 80px #1e1e1e; }
+  #notes { display: none; }
+  #notes b { color: #fff; }
+  #notes button { margin: 4px 4px 0 0; }
+  #state { font: 11px/1.4 monospace; color: #8f8; background: #111; padding: 6px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="screen"></div>
+    <div id="bezel"></div>
+    <div id="safe"></div>
+  </div>
+  <div id="notes">
+    <p><b>Клодик на браслете</b> — собранное мини-приложение в стенде.</p>
+    <p><b>Тап</b> по Клодику — тык, по пустому месту — позвать. <b>Води мышью туда-сюда</b> по нему — гладить. <b>Удержание</b> — спросить совета. <b>Свайп вверх</b> — мысли.</p>
+    <p><b>⌚ Виртуальный акселерометр</b>:</p>
+    <button data-m="shake">Потрясти</button>
+    <button data-m="hard">Сильно трясти</button>
+    <button data-m="toss">Подбросить</button>
+    <button data-m="walk">Идти 8 с</button>
+    <button data-m="down">Экраном вниз</button>
+    <button data-m="up">Экраном вверх</button>
+    <p>Наклон руки: <input id="tilt" type="range" min="-60" max="60" value="0"> <span id="tv">0°</span></p>
+    <p>Батарея: <input id="bat" type="range" min="0" max="100" value="80"> <span id="bv">80%</span></p>
+    <div id="state"></div>
+    <button onclick="localStorage.clear(); location.reload()">Новый Клодик</button>
+  </div>
+  <script>
+    // Сигнал акселерометра в g. Базовое положение — экраном вверх, с наклоном вокруг длинной оси.
+    let tiltDeg = 0
+    let face = 1
+    let effect = null // {kind, until}
+    const base = () => {
+      const a = (tiltDeg * Math.PI) / 180
+      return [-Math.sin(a), 0, Math.cos(a) * face]
+    }
+    window.accel = (t) => {
+      const b = base()
+      if (effect && t < effect.until) {
+        const k = effect.kind
+        if (k === 'shake' || k === 'hard') {
+          const s = k === 'hard' ? 6 : 2.4
+          return b.map((v) => v + (Math.random() - 0.5) * s)
+        }
+        if (k === 'toss') return [0, 0, 0.05]
+        if (k === 'walk') return [b[0], b[1], b[2] + 0.3 * Math.sin((2 * Math.PI * t) / 520)]
+      }
+      return b
+    }
+    const fx = (kind, ms) => { effect = { kind, until: performance.now() + ms } }
+    document.querySelectorAll('[data-m]').forEach((b) => {
+      b.onclick = () => {
+        const m = b.dataset.m
+        if (m === 'shake') fx('shake', 1600)
+        if (m === 'hard') fx('hard', 1600)
+        if (m === 'toss') fx('toss', 300)
+        if (m === 'walk') fx('walk', 8000)
+        if (m === 'down') face = -1
+        if (m === 'up') face = 1
+      }
+    })
+    const tilt = document.getElementById('tilt')
+    tilt.oninput = () => { tiltDeg = +tilt.value; document.getElementById('tv').textContent = tiltDeg + '°' }
+    const bat = document.getElementById('bat')
+    bat.oninput = () => { window.__battery = bat.value / 100; document.getElementById('bv').textContent = bat.value + '%' }
+    window.simFx = fx
+    window.simFace = (f) => { face = f }
+    window.simTilt = (d) => { tiltDeg = d }
+    // Состояние мозга — для наглядности
+    setInterval(() => {
+      try {
+        const raw = localStorage.getItem('st:klodik-pet')
+        if (!raw) return
+        const p = JSON.parse(raw)
+        const r = (v) => Math.round(v * 100) / 100
+        document.getElementById('state').textContent =
+          'сытость ' + Math.round(p.food) + '  бодрость ' + Math.round(p.energy) + '  веселье ' + Math.round(p.fun) + '  ласка ' + Math.round(p.love) +
+          '\nval ' + r(p.val) + '  aro ' + r(p.aro) + '  обида ' + r(p.grudge) + '  голова ' + r(p.dizzy) + (p.sleeping ? '  СПИТ' : '') +
+          '\nхарактер: смелость ' + r(p.traits.brave) + '  ласковость ' + r(p.traits.cuddly) + '  игривость ' + r(p.traits.playful) +
+          '\nожидания: ' + Object.entries(p.prefs).filter(([k]) => p.count[k]).map(([k, v]) => k + ' ' + r(v)).join('  ')
+      } catch (e) {}
+    }, 500)
+    // ?shot=home|stats|game — готовый кадр для README (снимает headless-браузер)
+    const shot = new URLSearchParams(location.search).get('shot')
+    if (shot) {
+      document.body.classList.add('clean')
+      const now = Date.now()
+      localStorage.setItem('st:klodik-pet', JSON.stringify({
+        born: now - 6 * 86400000, last: now, lastVisit: now - 60000, visits: 23,
+        food: 72, energy: 64, fun: 81, love: 90, val: 0.6, level: 4, xp: 30, stepsDay: 3420, best: 41,
+        traits: { brave: 0.72, cuddly: 0.8, playful: 0.66 },
+        prefs: { pet: 0.6, toss: 0.4, walk: 0.35, poke: -0.2, hard: -0.4 },
+        count: { pet: 30, toss: 12, walk: 9, poke: 14, hard: 4 },
+        hours: [0,0,0,0,0,0,0,1,2,1,0,0,1,0,0,0,0,1,2,6,3,1,0,0]
+      }))
+      const go = () => {
+        if (!window.__ready) return setTimeout(go, 50)
+        const vm = window.harness.vm
+        if (shot === 'home') { vm.setAnim('happy', 1e7); vm.speak('Обожаю тебя!', 1e7) }
+        if (shot === 'stats') vm.openStats(Date.now())
+        if (shot === 'game') {
+          vm.startGame(Date.now())
+          tiltDeg = 18
+          setTimeout(() => { tiltDeg = 0; window.harness.lifecycle('onHide'); vm.mode = 'game'; vm.say = ''; vm.gameInfo = '17  ·  12 с'; vm.footer = ''; vm.hint = 'наклоняй руку ← →'; vm.gx = 96; vm.gframe = '/common/img/g_eat1.png'; vm.drops = [{ x: 40, y: 140 }, { x: 150, y: 210 }, { x: 112, y: 300 }] }, 2500)
+        }
+      }
+      go()
+    }
+  </script>
+  <script type="module" src="/test/harness/runtime.js"></script>
+</body>
+</html>

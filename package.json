@@ -1,0 +1,17 @@
+{
+  "name": "klodik-band",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Клодик — карманный питомец для Xiaomi Smart Band 10 (Vela JS quick app)",
+  "scripts": {
+    "sprites": "node tools/sprites.mjs",
+    "build": "node tools/sprites.mjs && aiot build --enable-jsc",
+    "build:plain": "node tools/sprites.mjs && aiot build",
+    "sim": "npm run build:plain && node tools/serve.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@aiot-toolkit/jsc": "^1.0.10",
+    "aiot-toolkit": "2.0.5"
+  }
+}

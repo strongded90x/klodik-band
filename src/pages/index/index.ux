@@ -1,0 +1,1042 @@
+<template>
+  <div class="page">
+    <!-- верх капсулы: часы -->
+    <text class="clock">{{ clock }}</text>
+
+    <!-- дом: потребности, пузырь, сцена -->
+    <div class="needs" if="{{ mode === 'home' }}">
+      <div class="need">
+        <image class="need-icon" src="/common/img/i_cookie.png"></image>
+        <div class="bar"><div class="fill food" style="width: {{ foodW }}px"></div></div>
+      </div>
+      <div class="need">
+        <image class="need-icon" src="/common/img/i_bolt.png"></image>
+        <div class="bar"><div class="fill energy" style="width: {{ energyW }}px"></div></div>
+      </div>
+      <div class="need">
+        <image class="need-icon" src="/common/img/i_star.png"></image>
+        <div class="bar"><div class="fill fun" style="width: {{ funW }}px"></div></div>
+      </div>
+      <div class="need">
+        <image class="need-icon" src="/common/img/i_heart.png"></image>
+        <div class="bar"><div class="fill love" style="width: {{ loveW }}px"></div></div>
+      </div>
+    </div>
+
+    <div class="bubble" if="{{ mode !== 'stats' && say }}">
+      <text class="bubble-text">{{ say }}</text>
+    </div>
+
+    <div class="ground" if="{{ mode === 'home' }}"></div>
+    <image class="klodik" if="{{ mode === 'home' }}" src="{{ frame }}" style="left: {{ kx }}px; top: {{ ktop }}px"></image>
+    <text class="zzz" if="{{ mode === 'home' && zzz }}" style="left: {{ zx }}px">{{ zzz }}</text>
+
+    <!-- мини-игра «Лови печеньки» -->
+    <text class="game-score" if="{{ mode === 'game' }}">{{ gameInfo }}</text>
+    <div class="game-floor" if="{{ mode === 'game' }}"></div>
+    <image class="drop" for="{{ drops }}" src="/common/img/drop.png" style="left: {{ $item.x }}px; top: {{ $item.y }}px"></image>
+    <image class="gk" if="{{ mode === 'game' }}" src="{{ gframe }}" style="left: {{ gx }}px"></image>
+
+    <!-- мысли: что он чувствует и чему научился -->
+    <div class="stats" if="{{ mode === 'stats' }}">
+      <text class="stats-title">Мысли Клодика</text>
+      <text class="stats-line" for="{{ stats }}">{{ $item }}</text>
+    </div>
+
+    <!-- касания по сцене (и всему экрану в игре и мыслях) -->
+    <div class="touch" if="{{ mode === 'home' }}" ontouchstart="touchStart" ontouchmove="touchMove"
+         ontouchend="touchEnd" ontouchcancel="touchCancel"></div>
+    <div class="touch-full" if="{{ mode !== 'home' }}" ontouchstart="touchStart" ontouchmove="touchMove"
+         ontouchend="touchEnd" ontouchcancel="touchCancel"></div>
+
+    <div class="buttons" if="{{ mode === 'home' }}">
+      <div class="btn" onclick="feedTap"><image class="btn-icon" src="/common/img/b_cookie.png"></image></div>
+      <div class="btn" onclick="gameTap"><image class="btn-icon" src="/common/img/b_ball.png"></image></div>
+      <div class="btn" onclick="sleepTap"><image class="btn-icon" src="{{ sleepIcon }}"></image></div>
+    </div>
+    <text class="footer">{{ footer }}</text>
+    <text class="hint">{{ hint }}</text>
+  </div>
+</template>
+
+<script>
+import storage from '@system.storage'
+import sensor from '@system.sensor'
+import vibrator from '@system.vibrator'
+import brightness from '@system.brightness'
+import battery from '@system.battery'
+import app from '@system.app'
+import { newMotion, feed, calibrateFace, clamp } from '../../common/motion'
+import { restore, catchUp, tick, react, decide, greet, trySleep, wakeUp, describe } from '../../common/brain'
+import { LINES, pick } from '../../common/speech'
+
+var STORE_KEY = 'klodik-pet'
+var IMG = '/common/img/'
+var LOOP_MS = 100
+var SAVE_EVERY = 20000
+var GROUND = 330 // линия земли на экране
+var FEET = 88 // от верха кадра до ступней (кадр 136×96)
+var X_MIN = 8
+var X_MAX = 68 // 212 − 8 − 136
+var GRAVITY = 0.0025 // px/мс² для прыжков
+var BAR = 60
+var TAP_SLOP = 14
+var HOLD_MS = 700
+var EDGE_X = 36
+var EXIT_MIN = 60
+var GAME_MS = 30000
+var GX_MAX = 136 // 212 − 8 − 68
+
+var ANIM = {
+  idle: [['idle0', 700], ['idle1', 700]],
+  look: [['look_l', 700], ['idle0', 300], ['look_r', 700], ['idle0', 300]],
+  walk: [['walk0', 140], ['walk1', 140], ['walk2', 140], ['walk3', 140]],
+  happy: [['happy0', 250], ['happy1', 250]],
+  pet: [['pet0', 300], ['pet1', 300]],
+  dizzy: [['dizzy0', 220], ['dizzy1', 220]],
+  scared: [['scared', 400]],
+  sad: [['sad', 800]],
+  sulk: [['sulk', 800]],
+  sleep: [['sleep0', 1000], ['sleep1', 1000]],
+  sleep0: [['sleep0', 800]],
+  sleep_blush: [['sleep_blush', 600], ['sleep1', 600]],
+  eat: [['eat0', 500], ['eat1', 500], ['eat0', 400], ['eat1', 400], ['eat2', 600]],
+  coffee: [['coffee1', 900], ['coffee0', 1100]],
+  wave: [['wave0', 250], ['wave1', 250]],
+  think: [['think0', 900], ['think1', 900]],
+  dance: [['dance0', 260], ['dance1', 260]],
+  jump: [['jump', 300]],
+  land: [['land', 300]],
+  lean_l: [['lean_l', 300]],
+  lean_r: [['lean_r', 300]]
+}
+
+var pet = null
+var motion = null
+var loopTimer = null
+var lastLoop = 0
+var brainAcc = 0
+var lastSave = 0
+var anim = 'idle'
+var animT = 0
+var busyUntil = 0
+var nextThink = 0
+var thenSay = null
+var thenAt = 0
+var sayUntil = 0
+var blinkUntil = 0
+var nextBlink = 0
+var target = null
+var x = 38
+var vx = 0
+var ky = 0
+var jv = 0
+var userWalking = false
+var walkSteps = 0
+var pendingSteps = 0
+var lastSlide = 0
+var darkSleep = false
+var batt = -1
+var lastBatt = 0
+var touch = null
+var lastPet = 0
+var sensorOn = false
+// игра
+var game = null
+
+export default {
+  private: {
+    mode: 'home',
+    clock: '',
+    frame: IMG + 'k_idle0.png',
+    kx: 38,
+    ktop: GROUND - FEET,
+    zzz: '',
+    zx: 140,
+    say: '',
+    foodW: 30, energyW: 30, funW: 30, loveW: 30,
+    sleepIcon: IMG + 'b_moon.png',
+    footer: '',
+    hint: '↑ мысли · ← выход',
+    stats: [],
+    drops: [],
+    gx: 72,
+    gframe: IMG + 'g_idle0.png',
+    gameInfo: ''
+  },
+
+  onInit() {
+    var self = this
+    motion = newMotion()
+    var now = Date.now()
+    pet = restore(null, now)
+    storage.get({
+      key: STORE_KEY,
+      success: function (data) {
+        if (self.closed) return
+        try {
+          if (data) pet = restore(JSON.parse(data), Date.now())
+        } catch (e) {}
+      },
+      complete: function () {
+        if (self.closed) return
+        self.wakeUpScene()
+      }
+    })
+  },
+
+  // Загрузили питомца: догоняем прошедшее время и здороваемся
+  wakeUpScene() {
+    this.ready = true
+    var now = Date.now()
+    var r = catchUp(pet, now)
+    var g = greet(pet, now, r.away, Math.random)
+    this.refresh(now)
+    if (pet.sleeping) this.setAnim('sleep', 0)
+    if (g) {
+      if (g.anim && !pet.sleeping) this.setAnim(g.anim, 2200)
+      if (g.say) this.speak(g.say, 3000)
+    }
+    nextThink = now + 3500
+    this.save()
+  },
+
+  onShow() {
+    this.startSensor()
+    this.startLoop()
+    this.readBattery()
+  },
+
+  onHide() {
+    this.stopSensor()
+    this.stopLoop()
+    if (game) this.endGame(true)
+    this.keepOn(false)
+    this.save()
+  },
+
+  onDestroy() {
+    this.closed = true
+    this.stopSensor()
+    this.stopLoop()
+    this.keepOn(false)
+    this.save()
+  },
+
+  onBackPress() {
+    if (this.mode === 'stats') {
+      this.closeStats()
+      return true
+    }
+    if (game) {
+      this.endGame(false)
+      return true
+    }
+    this.exitApp()
+    return true
+  },
+
+  // --- датчики ------------------------------------------------------------------
+
+  startSensor() {
+    if (sensorOn) return
+    var self = this
+    try {
+      sensor.subscribeAccelerometer({
+        interval: 'ui',
+        callback: function (ret) {
+          if (ret) self.onAccel(ret.x, ret.y, ret.z)
+        },
+        fail: function () {
+          sensorOn = false
+        }
+      })
+      sensorOn = true
+    } catch (e) {
+      sensorOn = false
+    }
+  },
+
+  stopSensor() {
+    if (!sensorOn) return
+    sensorOn = false
+    try { sensor.unsubscribeAccelerometer() } catch (e) {}
+  },
+
+  readBattery() {
+    lastBatt = Date.now()
+    try {
+      battery.getStatus({
+        success: function (d) {
+          if (d && typeof d.level === 'number') batt = d.level > 1 ? d.level / 100 : d.level
+        }
+      })
+    } catch (e) {}
+  },
+
+  onAccel(ax, ay, az) {
+    if (!pet || !motion || !this.ready) return
+    var now = Date.now()
+    var ev = feed(motion, ax, ay, az, now)
+    for (var i = 0; i < ev.length; i++) this.onMotion(ev[i], now)
+  },
+
+  onMotion(e, now) {
+    if (game) return // в игре датчик — руль, а не раздражитель
+    if (this.mode === 'stats' && e.t !== 'step' && e.t !== 'walk') this.closeStats()
+    if (e.t === 'shake') {
+      this.respond(react(pet, e.power === 2 ? 'hard' : 'shake', now, Math.random), now)
+    } else if (e.t === 'toss') {
+      var r = react(pet, 'toss', now, Math.random)
+      jv = r.feel > 0 ? 0.55 : 0.4
+      this.respond(r, now)
+    } else if (e.t === 'walk') {
+      userWalking = e.on
+      if (e.on) {
+        walkSteps = 0
+        this.respond(react(pet, 'walk', now, Math.random, { n: 0 }), now)
+      } else {
+        this.flushSteps(now)
+        if (walkSteps >= 20) this.speak(pick(LINES.walkStop) + ' +' + walkSteps, 2500)
+        this.setAnim(pet.sleeping ? 'sleep' : 'idle', 0)
+      }
+    } else if (e.t === 'step') {
+      pendingSteps += e.n
+      walkSteps += e.n
+      if (pendingSteps >= 10) this.flushSteps(now)
+    } else if (e.t === 'facedown') {
+      if (e.on && !pet.sleeping) {
+        var s = trySleep(pet, now, Math.random, true)
+        if (s.ok) {
+          darkSleep = true
+          this.setAnim('sleep', 0)
+          this.speak(s.say, 2500)
+        }
+      } else if (!e.on && pet.sleeping && darkSleep && pet.energy > 50) {
+        darkSleep = false
+        var w = wakeUp(pet, now, Math.random)
+        this.setAnim(w.anim, 1500)
+        this.speak(w.say, 2500)
+      }
+      this.refresh(now)
+    }
+  },
+
+  flushSteps(now) {
+    if (!pendingSteps) return
+    var before = pet.stepsDay
+    var r = react(pet, 'walk', now, Math.random, { n: pendingSteps })
+    pendingSteps = 0
+    // круглые сотни шагов за день — повод похвалить
+    if (Math.floor(pet.stepsDay / 100) > Math.floor(before / 100)) this.speak(Math.floor(pet.stepsDay / 100) * 100 + ' шагов!', 2500)
+    if (r.levelUp) this.respond(r, now)
+    this.refresh(now)
+  },
+
+  // --- ответ на воздействие --------------------------------------------------------
+
+  respond(r, now) {
+    if (!r) return
+    if (r.wake) darkSleep = false
+    target = null
+    thenSay = null // реакция важнее недосказанной мысли
+    this.setAnim(r.anim, r.dur || 1500)
+    if (r.say) this.speak(r.say, 2600)
+    if (r.vibe) this.buzz(r.vibe)
+    nextThink = Math.max(nextThink, now + (r.dur || 1500) + 2500)
+    this.refresh(now)
+  },
+
+  setAnim(name, dur) {
+    if (!ANIM[name]) name = 'idle'
+    if (anim !== name) {
+      anim = name
+      animT = 0
+    }
+    busyUntil = dur ? Date.now() + dur : 0
+  },
+
+  baseAnim() {
+    if (pet.sleeping) return 'sleep'
+    if (pet.dizzy >= 1) return 'dizzy'
+    if (userWalking) return 'walk'
+    if (pet.grudge > 0.5) return 'sulk'
+    return 'idle'
+  },
+
+  speak(text, ms) {
+    this.say = text
+    sayUntil = Date.now() + (ms || 2500)
+  },
+
+  buzz(mode) {
+    try { vibrator.vibrate({ mode: mode || 'short' }) } catch (e) {}
+  },
+
+  // --- главный цикл -----------------------------------------------------------------
+
+  startLoop() {
+    if (loopTimer) return
+    var self = this
+    lastLoop = Date.now()
+    loopTimer = setInterval(function () {
+      self.loop()
+    }, LOOP_MS)
+  },
+
+  stopLoop() {
+    if (loopTimer) clearInterval(loopTimer)
+    loopTimer = null
+  },
+
+  loop() {
+    if (!pet || !this.ready) return
+    var now = Date.now()
+    var dt = Math.max(0, Math.min(500, now - lastLoop))
+    lastLoop = now
+    brainAcc += dt
+    if (brainAcc >= 1000) {
+      var ev = tick(pet, brainAcc, now)
+      brainAcc = 0
+      for (var i = 0; i < ev.length; i++) {
+        if (ev[i] === 'wake') {
+          darkSleep = false
+          this.setAnim('happy', 1500)
+          this.speak(pick(LINES.wakeGood), 2500)
+        }
+      }
+      this.refresh(now)
+      if (now - lastBatt > 5 * 60000) this.readBattery()
+    }
+    if (now - lastSave > SAVE_EVERY) this.save()
+    if (this.say && now > sayUntil) {
+      this.say = ''
+      if (thenSay) {
+        this.speak(thenSay, 2600)
+        thenSay = null
+      }
+    }
+    if (thenSay && now >= thenAt && !this.say) {
+      this.speak(thenSay, 2600)
+      thenSay = null
+    }
+    if (game) this.gameStep(now, dt)
+    else this.homeStep(now, dt)
+  },
+
+  homeStep(now, dt) {
+    // прыжок
+    if (jv || ky > 0) {
+      ky += jv * dt
+      jv -= GRAVITY * dt
+      if (ky <= 0) {
+        ky = 0
+        jv = 0
+        if (anim === 'jump') {
+          this.setAnim('land', 350)
+          if (Math.random() < 0.5) this.speak(pick(LINES.land), 1500)
+        }
+      }
+    }
+    // наклон руки: Клодик съезжает к опущенному краю
+    var tilt = motion ? motion.tilt : 0
+    if (!pet.sleeping && Math.abs(tilt) > 0.3 && sensorOn && motion.energy < 0.25) {
+      vx += tilt * dt * 0.0006
+      target = null
+      if (Math.abs(tilt) > 0.45 && now - lastSlide > 7000 && ky === 0) {
+        lastSlide = now
+        this.respond(react(pet, 'slide', now, Math.random, { dir: tilt < 0 ? -1 : 1 }), now)
+      }
+    }
+    vx *= 0.88
+    if (Math.abs(vx) < 0.002) vx = 0
+    x += vx * dt
+    // идёт, куда позвали или куда решил сам
+    if (target !== null && !pet.sleeping) {
+      var d = target - x
+      if (Math.abs(d) < 2) {
+        target = null
+        if (anim === 'walk' && !userWalking) this.setAnim('idle', 0)
+      } else {
+        x += (d > 0 ? 1 : -1) * Math.min(Math.abs(d), 0.045 * dt)
+        if (anim !== 'walk') this.setAnim('walk', 0)
+      }
+    }
+    if (x < X_MIN || x > X_MAX) {
+      x = clamp(x, X_MIN, X_MAX)
+      vx = 0
+    }
+    // своё поведение
+    if (busyUntil && now > busyUntil) {
+      busyUntil = 0
+      if (target === null) this.setAnim(this.baseAnim(), 0)
+    }
+    if (!busyUntil && target === null && !pet.sleeping && !userWalking && now >= nextThink && !touch) this.think(now)
+    if (!busyUntil && target === null && anim !== this.baseAnim() && anim !== 'walk') this.setAnim(this.baseAnim(), 0)
+    if (pet.sleeping && anim !== 'sleep' && anim !== 'sleep_blush' && anim !== 'sleep0') this.setAnim('sleep', 0)
+    this.draw(now, dt)
+  },
+
+  think(now) {
+    var b = decide(pet, now, Math.random, { battery: batt })
+    nextThink = now + b.dur + 1500 + Math.floor(Math.random() * 3000)
+    if (b.walkTo !== undefined) target = X_MIN + b.walkTo * (X_MAX - X_MIN)
+    if (b.sleep) {
+      pet.sleeping = true
+      pet.sleepSince = now
+      darkSleep = false
+    }
+    this.setAnim(b.anim, b.walkTo !== undefined ? 0 : b.dur)
+    if (b.say) this.speak(b.say, Math.min(b.dur, 3200))
+    if (b.then) {
+      thenSay = b.then
+      thenAt = now + 2000
+    }
+    this.refresh(now)
+  },
+
+  draw(now, dt) {
+    animT += dt
+    var name = frameOf(anim, animT)
+    if ((anim === 'idle' || anim === 'look') && !pet.sleeping) {
+      if (now >= nextBlink) {
+        blinkUntil = now + 140
+        nextBlink = now + 2000 + Math.floor(Math.random() * 3500)
+      }
+      if (now < blinkUntil) name = 'blink'
+    }
+    var src = IMG + 'k_' + name + '.png'
+    if (this.frame !== src) this.frame = src
+    var kx = Math.round(x)
+    if (this.kx !== kx) this.kx = kx
+    var top = GROUND - FEET - Math.round(ky)
+    if (this.ktop !== top) this.ktop = top
+    var z = pet.sleeping ? ['z', 'z Z', 'z Z z'][Math.floor(now / 700) % 3] : ''
+    if (this.zzz !== z) this.zzz = z
+    if (z) this.zx = Math.min(166, kx + 104)
+  },
+
+  // Полоски, кнопки, подписи
+  refresh(now) {
+    this.foodW = Math.round((pet.food / 100) * BAR)
+    this.energyW = Math.round((pet.energy / 100) * BAR)
+    this.funW = Math.round((pet.fun / 100) * BAR)
+    this.loveW = Math.round((pet.love / 100) * BAR)
+    this.sleepIcon = IMG + (pet.sleeping ? 'b_bolt.png' : 'b_moon.png')
+    var d = new Date(now)
+    this.clock = pad(d.getHours()) + ':' + pad(d.getMinutes())
+    if (!game) this.footer = 'Ур. ' + pet.level + ' · шагов ' + pet.stepsDay
+    if (this.mode === 'stats') this.stats = describe(pet, now)
+  },
+
+  save() {
+    lastSave = Date.now()
+    if (!pet) return
+    try {
+      storage.set({ key: STORE_KEY, value: JSON.stringify(pet) })
+    } catch (e) {}
+  },
+
+  keepOn(on) {
+    try { brightness.setKeepScreenOn({ keepScreenOn: on }) } catch (e) {}
+  },
+
+  // --- кнопки -------------------------------------------------------------------------
+
+  feedTap() {
+    if (!this.ready) return
+    var now = Date.now()
+    this.respond(react(pet, 'feed', now, Math.random), now)
+    this.buzz('short')
+  },
+
+  sleepTap() {
+    if (!this.ready) return
+    var now = Date.now()
+    if (pet.sleeping) {
+      darkSleep = false
+      var w = wakeUp(pet, now, Math.random)
+      this.setAnim(w.anim, 1500)
+      this.speak(w.say, 2500)
+    } else {
+      var s = trySleep(pet, now, Math.random, false)
+      this.setAnim(s.anim, s.ok ? 0 : 1500)
+      this.speak(s.say, 2500)
+      darkSleep = false
+    }
+    nextThink = now + 4000
+    this.refresh(now)
+  },
+
+  gameTap() {
+    if (!this.ready) return
+    var now = Date.now()
+    if (pet.sleeping) {
+      this.speak('Хрр… потом поиграем.', 2200)
+      return
+    }
+    if (pet.energy < 8) {
+      this.setAnim('sad', 1500)
+      this.speak('Нет сил… покорми?', 2200)
+      return
+    }
+    this.startGame(now)
+  },
+
+  // --- мини-игра: лови печеньки, наклоняя руку ------------------------------------------
+
+  startGame(now) {
+    game = { end: now + GAME_MS, spawn: now + 700, score: 0, gx: 72, dir: 0, eatUntil: 0, walkT: 0, start: now }
+    this.mode = 'game'
+    this.drops = []
+    this.gx = 72
+    this.hint = sensorOn ? 'наклоняй руку ← →' : 'жми слева / справа'
+    this.footer = ''
+    this.speak(pick(LINES.gameStart), 1500)
+    this.keepOn(true)
+    this.gameInfo = '0  ·  30 с'
+  },
+
+  gameStep(now, dt) {
+    var g = game
+    var tilt = motion && sensorOn ? motion.tilt : 0
+    var v = clamp(tilt * 0.5, -0.35, 0.35) + g.dir * 0.22
+    g.gx = clamp(g.gx + v * dt, 8, GX_MAX)
+    var list = this.drops
+    var next = []
+    var speedUp = (now - g.start) / GAME_MS
+    if (now >= g.spawn && list.length < 4) {
+      next.push({ x: 14 + Math.floor(Math.random() * 160), y: 96, v: 0.07 + speedUp * 0.08 })
+      g.spawn = now + Math.max(420, 950 - speedUp * 500)
+    }
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i]
+      var ny = d.y + d.v * dt
+      var cx = d.x + 12
+      // Клодик ловит клешнями: верх маленького кадра на 330, тело с 342
+      if (ny + 24 >= 340 && ny < 372 && cx >= g.gx + 6 && cx <= g.gx + 62) {
+        g.score++
+        g.eatUntil = now + 250
+        if (g.score % 5 === 0) this.buzz('short')
+        continue
+      }
+      if (ny < 400) next.push({ x: d.x, y: Math.round(ny), v: d.v })
+    }
+    this.drops = next
+    this.gx = Math.round(g.gx)
+    g.walkT += Math.abs(v) > 0.03 ? dt : 0
+    var f = now < g.eatUntil ? 'eat1' : Math.abs(v) > 0.03 ? 'walk' + (Math.floor(g.walkT / 120) % 4) : 'idle0'
+    this.gframe = IMG + 'g_' + f + '.png'
+    var left = Math.max(0, Math.ceil((g.end - now) / 1000))
+    this.gameInfo = g.score + '  ·  ' + left + ' с'
+    if (now >= g.end) this.endGame(false)
+  },
+
+  endGame(silent) {
+    if (!game) return
+    var score = game.score
+    game = null
+    this.drops = []
+    this.mode = 'home'
+    this.hint = '↑ мысли · ← выход'
+    this.keepOn(false)
+    var now = Date.now()
+    var r = react(pet, 'game', now, Math.random, { score: score })
+    if (!silent) {
+      this.respond(r, now)
+      this.speak('Поймал ' + score + '! ' + (r.say || ''), 3200)
+    }
+    this.refresh(now)
+    this.save()
+  },
+
+  // --- касания ------------------------------------------------------------------------
+
+  touchStart(evt) {
+    var p = pointOf(evt)
+    if (!p || !this.ready) return
+    if (motion) calibrateFace(motion)
+    touch = { x: p.clientX, y: p.clientY, lx: p.clientX, ly: p.clientY, t: Date.now(), moved: false, path: 0, rev: 0, sx: 0, onK: this.onKlodik(p.clientX, p.clientY) }
+    if (game) {
+      game.dir = p.clientX < 106 ? -1 : 1
+      return
+    }
+    if (this.mode !== 'home') return
+    var self = this
+    clearTimeout(this.holdTimer)
+    this.holdTimer = setTimeout(function () {
+      if (!touch || touch.moved || !touch.onK || pet.sleeping) return
+      touch.held = true
+      self.oracle()
+    }, HOLD_MS)
+  },
+
+  touchMove(evt) {
+    var p = pointOf(evt)
+    if (!p || !touch) return
+    var mx = p.clientX - touch.lx
+    var my = p.clientY - touch.ly
+    touch.path += Math.abs(mx) + Math.abs(my)
+    var s = mx > 2 ? 1 : mx < -2 ? -1 : 0
+    if (s && touch.sx && s !== touch.sx) touch.rev++
+    if (s) touch.sx = s
+    touch.lx = p.clientX
+    touch.ly = p.clientY
+    if (Math.max(Math.abs(touch.lx - touch.x), Math.abs(touch.ly - touch.y)) > TAP_SLOP) {
+      touch.moved = true
+      clearTimeout(this.holdTimer)
+    }
+    if (game) {
+      game.dir = p.clientX < 106 ? -1 : 1
+      return
+    }
+    if (this.isExitSwipe(touch)) {
+      this.exitApp()
+      return
+    }
+    // поглаживание: водим пальцем туда-сюда по Клодику
+    if (this.mode === 'home' && touch.onK && this.onKlodik(p.clientX, p.clientY) && touch.path > 60 && touch.rev >= 2) {
+      var now = Date.now()
+      if (now - lastPet > 1300) {
+        lastPet = now
+        this.respond(react(pet, 'pet', now, Math.random), now)
+      }
+    }
+  },
+
+  touchCancel() {
+    clearTimeout(this.holdTimer)
+    touch = null
+    if (game) game.dir = 0
+  },
+
+  touchEnd(evt) {
+    clearTimeout(this.holdTimer)
+    if (!touch) return
+    var t = touch
+    touch = null
+    var p = pointOf(evt)
+    if (p) {
+      t.lx = p.clientX
+      t.ly = p.clientY
+    }
+    if (game) {
+      game.dir = 0
+      return
+    }
+    var dx = t.lx - t.x
+    var dy = t.ly - t.y
+    var now = Date.now()
+    if (this.isExitSwipe(t)) {
+      this.exitApp()
+      return
+    }
+    if (this.mode === 'stats') {
+      if (!t.moved || dy > 40) this.closeStats()
+      return
+    }
+    if (t.held || t.rev >= 2) return
+    if (!t.moved && now - t.t < HOLD_MS) {
+      if (t.onK) this.respond(react(pet, 'poke', now, Math.random), now)
+      else if (!pet.sleeping) {
+        // позвали: идёт к пальцу
+        target = clamp(t.x - 68, X_MIN, X_MAX)
+        busyUntil = 0
+        nextThink = now + 4000
+      }
+      return
+    }
+    if (dy < -60 && Math.abs(dy) > Math.abs(dx) * 1.3) this.openStats(now)
+  },
+
+  isExitSwipe(t) {
+    var dx = t.lx - t.x
+    var dy = t.ly - t.y
+    return t.x <= EDGE_X && dx >= EXIT_MIN && dx > Math.abs(dy) * 1.5
+  },
+
+  onKlodik(px, py) {
+    var top = GROUND - FEET - ky
+    return px >= x + 10 && px <= x + 126 && py >= top + 12 && py <= top + 96
+  },
+
+  openStats(now) {
+    this.stats = describe(pet, now)
+    this.mode = 'stats'
+    this.hint = 'тап — назад'
+  },
+
+  closeStats() {
+    this.mode = 'home'
+    this.hint = '↑ мысли · ← выход'
+  },
+
+  // Удержание пальца на Клодике: «спроси у краба» — он думает и отвечает
+  oracle() {
+    var now = Date.now()
+    this.buzz('short')
+    target = null
+    this.setAnim('think', 2600)
+    this.speak(pick(LINES.thinkVerbs), 1400)
+    thenSay = pick(LINES.oracle)
+    thenAt = now + 1400
+    nextThink = now + 6000
+  },
+
+  exitApp() {
+    if (this.exiting) return
+    this.exiting = true
+    this.save()
+    this.buzz('short')
+    try {
+      app.terminate()
+    } catch (e) {}
+  }
+}
+
+function frameOf(name, t) {
+  var seq = ANIM[name] || ANIM.idle
+  var total = 0
+  for (var i = 0; i < seq.length; i++) total += seq[i][1]
+  var k = t % total
+  for (var j = 0; j < seq.length; j++) {
+    if (k < seq[j][1]) return seq[j][0]
+    k -= seq[j][1]
+  }
+  return seq[0][0]
+}
+
+function pad(n) {
+  return n < 10 ? '0' + n : '' + n
+}
+
+function pointOf(evt) {
+  if (!evt) return null
+  var list = (evt.changedTouches && evt.changedTouches.length ? evt.changedTouches : evt.touches) || []
+  return list.length ? list[0] : null
+}
+</script>
+
+<style>
+.page {
+  width: 212px;
+  height: 520px;
+  background-color: #000000;
+}
+
+.clock {
+  position: absolute;
+  left: 66px;
+  top: 26px;
+  width: 80px;
+  height: 26px;
+  font-size: 20px;
+  color: #8a8682;
+  text-align: center;
+}
+
+.needs {
+  position: absolute;
+  left: 18px;
+  top: 60px;
+  width: 176px;
+  height: 44px;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.need {
+  width: 88px;
+  height: 22px;
+  flex-direction: row;
+  align-items: center;
+}
+
+.need-icon {
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+}
+
+.bar {
+  width: 60px;
+  height: 8px;
+  border-radius: 4px;
+  background-color: #2c2826;
+}
+
+.fill {
+  height: 8px;
+  border-radius: 4px;
+}
+
+.food { background-color: #d39a5b; }
+.energy { background-color: #ffd25a; }
+.fun { background-color: #7fb4ff; }
+.love { background-color: #ff6f91; }
+
+.bubble {
+  position: absolute;
+  left: 10px;
+  top: 112px;
+  width: 192px;
+  height: 56px;
+  border-radius: 16px;
+  background-color: #2a2522;
+  align-items: center;
+  justify-content: center;
+}
+
+.bubble-text {
+  width: 180px;
+  font-size: 18px;
+  color: #f4eee4;
+  text-align: center;
+  lines: 2;
+}
+
+.ground {
+  position: absolute;
+  left: 8px;
+  top: 331px;
+  width: 196px;
+  height: 2px;
+  background-color: #3a3430;
+}
+
+.klodik {
+  position: absolute;
+  width: 136px;
+  height: 96px;
+}
+
+.zzz {
+  position: absolute;
+  top: 214px;
+  width: 40px;
+  height: 26px;
+  font-size: 18px;
+  color: #8597c9;
+}
+
+.touch {
+  position: absolute;
+  left: 0px;
+  top: 104px;
+  width: 212px;
+  height: 236px;
+}
+
+.touch-full {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 212px;
+  height: 520px;
+}
+
+.buttons {
+  position: absolute;
+  left: 14px;
+  top: 348px;
+  width: 184px;
+  height: 56px;
+  flex-direction: row;
+  justify-content: space-between;
+}
+
+.btn {
+  width: 56px;
+  height: 56px;
+  border-radius: 28px;
+  background-color: #2b2725;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-icon {
+  width: 32px;
+  height: 32px;
+}
+
+.footer {
+  position: absolute;
+  left: 26px;
+  top: 418px;
+  width: 160px;
+  height: 22px;
+  font-size: 16px;
+  color: #b9b2ab;
+  text-align: center;
+}
+
+.hint {
+  position: absolute;
+  left: 36px;
+  top: 446px;
+  width: 140px;
+  height: 20px;
+  font-size: 13px;
+  color: #6c6763;
+  text-align: center;
+}
+
+.stats {
+  position: absolute;
+  left: 14px;
+  top: 64px;
+  width: 184px;
+  height: 360px;
+  flex-direction: column;
+  align-items: center;
+}
+
+.stats-title {
+  font-size: 20px;
+  color: #d97757;
+  font-weight: bold;
+  margin-bottom: 10px;
+}
+
+.stats-line {
+  width: 184px;
+  font-size: 15px;
+  color: #e8e2da;
+  text-align: center;
+  margin-bottom: 8px;
+  lines: 2;
+}
+
+.game-score {
+  position: absolute;
+  left: 46px;
+  top: 64px;
+  width: 120px;
+  height: 28px;
+  font-size: 22px;
+  color: #ffd25a;
+  text-align: center;
+}
+
+.game-floor {
+  position: absolute;
+  left: 8px;
+  top: 379px;
+  width: 196px;
+  height: 2px;
+  background-color: #3a3430;
+}
+
+.drop {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+}
+
+.gk {
+  position: absolute;
+  top: 330px;
+  width: 68px;
+  height: 48px;
+}
+</style>
